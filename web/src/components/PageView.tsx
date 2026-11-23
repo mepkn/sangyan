@@ -133,7 +133,7 @@ function LoadedPage({
     <div className="flex min-h-0 flex-1 flex-col">
       <header
         className={cn(
-          "flex h-12 shrink-0 items-center gap-3 border-b border-transparent pl-12 pr-6 transition-colors md:pl-6",
+          "flex h-12 shrink-0 items-center gap-3 border-b border-transparent pl-12 pr-6 transition-colors md:pl-6 md:group-data-[collapsed=true]/main:pl-12",
           scrolled && "border-border",
         )}
       >

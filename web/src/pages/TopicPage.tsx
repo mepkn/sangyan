@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery } from "convex/react";
 import { Link, useParams } from "react-router";
-import { ChevronLeft, Menu as MenuIcon, X } from "lucide-react";
+import { ChevronLeft, Menu as MenuIcon, PanelLeftClose, PanelLeftOpen, X } from "lucide-react";
 import { api } from "@convex/_generated/api";
 import { PageView } from "@/components/PageView";
 import { Logo, SearchButton, UtilityButtons, useShell } from "@/components/Shell";
@@ -20,6 +20,13 @@ export function TopicPage() {
   const [navOpenOn, setNavOpenOn] = useState<string | null>(null);
   const navOpen = navOpenOn === (pageId ?? "");
   const setNavOpen = (open: boolean) => setNavOpenOn(open ? (pageId ?? "") : null);
+
+  // Desktop collapse, remembered between visits.
+  const [collapsed, setCollapsedState] = useState(() => localStorage.getItem("sangyan.sidebar") === "collapsed");
+  const setCollapsed = (c: boolean) => {
+    setCollapsedState(c);
+    localStorage.setItem("sangyan.sidebar", c ? "collapsed" : "open");
+  };
 
   const page = data?.nodes.find((n) => n._id === pageId && n.kind === "page");
   const trail = useMemo(() => {
@@ -47,12 +54,25 @@ export function TopicPage() {
       <aside
         className={cn(
           "fixed inset-y-0 left-0 z-40 flex w-72 shrink-0 flex-col border-r bg-sidebar transition-transform md:static md:translate-x-0",
+          collapsed && "md:hidden",
           navOpen ? "translate-x-0 shadow-xl" : "-translate-x-full",
         )}
       >
         <div className="flex h-12 items-center justify-between gap-2 px-3">
           <Logo />
-          <UtilityButtons />
+          <div className="flex items-center gap-0.5">
+            <UtilityButtons />
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="hidden md:inline-flex"
+              title="Collapse sidebar"
+              aria-label="Collapse sidebar"
+              onClick={() => setCollapsed(true)}
+            >
+              <PanelLeftClose />
+            </Button>
+          </div>
         </div>
         <div className="space-y-2 px-3 pb-2">
           <Link to="/" className="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
@@ -65,7 +85,19 @@ export function TopicPage() {
       </aside>
       {navOpen && <div className="fixed inset-0 z-30 bg-black/30 md:hidden" onClick={() => setNavOpen(false)} />}
 
-      <main className="flex min-w-0 flex-1 flex-col">
+      <main data-collapsed={collapsed} className="group/main flex min-w-0 flex-1 flex-col">
+        {collapsed && (
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            className="fixed left-2 top-2.5 z-20 hidden md:inline-flex"
+            title="Show sidebar"
+            aria-label="Show sidebar"
+            onClick={() => setCollapsed(false)}
+          >
+            <PanelLeftOpen />
+          </Button>
+        )}
         <Button
           variant="ghost"
           size="icon-sm"
