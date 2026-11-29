@@ -1,7 +1,7 @@
 import { ConvexError, v } from "convex/values";
 import type { Doc, Id } from "./_generated/dataModel";
 import { mutation, query, type MutationCtx, type QueryCtx } from "./_generated/server";
-import { currentEditorId, requireEditor } from "./lib/access";
+import { currentEditorId, getOwnedNode, requireEditor } from "./lib/access";
 
 const kind = v.union(v.literal("section"), v.literal("page"));
 
@@ -21,26 +21,29 @@ function cleanTitle(title: string): string {
   return t;
 }
 
-async function getNode(ctx: QueryCtx, id: Id<"nodes">): Promise<Doc<"nodes">> {
-  const node = await ctx.db.get(id);
-  if (node === null) throw new ConvexError("Not found.");
-  return node;
-}
-
-function children(ctx: QueryCtx, parentId: Id<"nodes"> | undefined) {
+/** Children of a node the caller already owns (everything below a node has its owner). */
+function children(ctx: QueryCtx, parentId: Id<"nodes">) {
   return ctx.db
     .query("nodes")
     .withIndex("by_parent", (q) => q.eq("parentId", parentId))
     .collect();
 }
 
-async function uniqueSlug(ctx: QueryCtx, title: string, except?: Id<"nodes">) {
+/** The user's topics, in order. */
+function topicsOf(ctx: QueryCtx, userId: Id<"users">) {
+  return ctx.db
+    .query("nodes")
+    .withIndex("by_user_parent", (q) => q.eq("userId", userId).eq("parentId", undefined))
+    .collect();
+}
+
+async function uniqueSlug(ctx: QueryCtx, userId: Id<"users">, title: string, except?: Id<"nodes">) {
   const base = slugify(title);
   for (let n = 1; ; n++) {
     const slug = n === 1 ? base : `${base}-${n}`;
     const taken = await ctx.db
       .query("nodes")
-      .withIndex("by_slug", (q) => q.eq("slug", slug))
+      .withIndex("by_user_slug", (q) => q.eq("userId", userId).eq("slug", slug))
       .first();
     if (taken === null || taken._id === except) return slug;
   }
@@ -54,7 +57,9 @@ export const viewer = query({
 export const topics = query({
   args: {},
   handler: async (ctx) => {
-    const topics = await children(ctx, undefined);
+    const userId = await currentEditorId(ctx);
+    if (userId === null) return [];
+    const topics = await topicsOf(ctx, userId);
     return Promise.all(
       topics.map(async (t) => ({
         ...t,
@@ -73,9 +78,11 @@ export const topics = query({
 export const topicTree = query({
   args: { slug: v.string() },
   handler: async (ctx, { slug }) => {
+    const userId = await currentEditorId(ctx);
+    if (userId === null) return null;
     const topic = await ctx.db
       .query("nodes")
-      .withIndex("by_slug", (q) => q.eq("slug", slug))
+      .withIndex("by_user_slug", (q) => q.eq("userId", userId).eq("slug", slug))
       .first();
     if (topic === null) return null;
     const nodes = await ctx.db
@@ -90,7 +97,12 @@ export const topicTree = query({
 export const allPages = query({
   args: {},
   handler: async (ctx) => {
-    const nodes = await ctx.db.query("nodes").collect();
+    const userId = await currentEditorId(ctx);
+    if (userId === null) return [];
+    const nodes = await ctx.db
+      .query("nodes")
+      .withIndex("by_user_parent", (q) => q.eq("userId", userId))
+      .collect();
     const byId = new Map(nodes.map((n) => [n._id, n]));
     return nodes
       .filter((n) => n.kind === "page")
@@ -108,6 +120,10 @@ export const allPages = query({
 export const content = query({
   args: { nodeId: v.id("nodes") },
   handler: async (ctx, { nodeId }) => {
+    const userId = await currentEditorId(ctx);
+    const node = await ctx.db.get(nodeId);
+    // Someone else's page reads as an empty one, the same as a missing page.
+    if (userId === null || node === null || node.userId !== userId) return { markdown: "", updatedAt: null };
     const row = await ctx.db
       .query("contents")
       .withIndex("by_node", (q) => q.eq("nodeId", nodeId))
@@ -119,11 +135,12 @@ export const content = query({
 export const createTopic = mutation({
   args: { title: v.string() },
   handler: async (ctx, { title }) => {
-    await requireEditor(ctx);
+    const userId = await requireEditor(ctx);
     title = cleanTitle(title);
-    const siblings = await children(ctx, undefined);
-    const slug = await uniqueSlug(ctx, title);
+    const siblings = await topicsOf(ctx, userId);
+    const slug = await uniqueSlug(ctx, userId, title);
     await ctx.db.insert("nodes", {
+      userId,
       kind: "section",
       title,
       slug,
@@ -134,16 +151,19 @@ export const createTopic = mutation({
   },
 });
 
-/** Adds a section or page at the end of `parent`; shared with kunji's add_note. */
+/** Adds a section or page at the end of `parent`, which `userId` must own; shared with kunji's add_note. */
 export async function insertNode(
   ctx: MutationCtx,
+  userId: Id<"users">,
   parent: Doc<"nodes">,
   kind: Doc<"nodes">["kind"],
   title: string,
 ): Promise<Id<"nodes">> {
+  if (parent.userId !== userId) throw new ConvexError("Not found.");
   if (parent.kind !== "section") throw new ConvexError("Pages cannot contain other items.");
   const siblings = await children(ctx, parent._id);
   return ctx.db.insert("nodes", {
+    userId,
     kind,
     title: cleanTitle(title),
     parentId: parent._id,
@@ -156,19 +176,19 @@ export async function insertNode(
 export const create = mutation({
   args: { parentId: v.id("nodes"), kind, title: v.string() },
   handler: async (ctx, args) => {
-    await requireEditor(ctx);
-    return insertNode(ctx, await getNode(ctx, args.parentId), args.kind, args.title);
+    const userId = await requireEditor(ctx);
+    return insertNode(ctx, userId, await getOwnedNode(ctx, userId, args.parentId), args.kind, args.title);
   },
 });
 
 export const rename = mutation({
   args: { id: v.id("nodes"), title: v.string() },
   handler: async (ctx, { id, title }) => {
-    await requireEditor(ctx);
-    const node = await getNode(ctx, id);
+    const userId = await requireEditor(ctx);
+    const node = await getOwnedNode(ctx, userId, id);
     title = cleanTitle(title);
     const patch: Partial<Doc<"nodes">> = { title, updatedAt: Date.now() };
-    if (node.parentId === undefined) patch.slug = await uniqueSlug(ctx, title, id);
+    if (node.parentId === undefined) patch.slug = await uniqueSlug(ctx, userId, title, id);
     await ctx.db.patch(id, patch);
     return patch.slug ?? null;
   },
@@ -187,8 +207,8 @@ async function removeTree(ctx: MutationCtx, id: Id<"nodes">) {
 export const remove = mutation({
   args: { id: v.id("nodes") },
   handler: async (ctx, { id }) => {
-    await requireEditor(ctx);
-    await getNode(ctx, id);
+    const userId = await requireEditor(ctx);
+    await getOwnedNode(ctx, userId, id);
     await removeTree(ctx, id);
   },
 });
@@ -197,9 +217,9 @@ export const remove = mutation({
 export const move = mutation({
   args: { id: v.id("nodes"), parentId: v.id("nodes"), index: v.number() },
   handler: async (ctx, { id, parentId, index }) => {
-    await requireEditor(ctx);
-    const node = await getNode(ctx, id);
-    const parent = await getNode(ctx, parentId);
+    const userId = await requireEditor(ctx);
+    const node = await getOwnedNode(ctx, userId, id);
+    const parent = await getOwnedNode(ctx, userId, parentId);
     if (node.parentId === undefined) throw new ConvexError("Topics cannot be moved.");
     if (parent.kind !== "section") throw new ConvexError("Pages cannot contain other items.");
     if ((parent.topicId ?? parent._id) !== node.topicId) throw new ConvexError("Cannot move between topics.");
@@ -218,9 +238,9 @@ export const move = mutation({
 
 export const MAX_PAGE = 500_000;
 
-/** Replaces a page's markdown; shared with kunji's add_note and append_to_note. */
-export async function writePage(ctx: MutationCtx, nodeId: Id<"nodes">, markdown: string): Promise<number> {
-  const node = await getNode(ctx, nodeId);
+/** Replaces the markdown of a page `userId` owns; shared with kunji's add_note and append_to_note. */
+export async function writePage(ctx: MutationCtx, userId: Id<"users">, nodeId: Id<"nodes">, markdown: string): Promise<number> {
+  const node = await getOwnedNode(ctx, userId, nodeId);
   if (node.kind !== "page") throw new ConvexError("Only pages have content.");
   if (markdown.length > MAX_PAGE) throw new ConvexError("Page is too large.");
   const now = Date.now();
@@ -228,7 +248,7 @@ export async function writePage(ctx: MutationCtx, nodeId: Id<"nodes">, markdown:
     .query("contents")
     .withIndex("by_node", (q) => q.eq("nodeId", nodeId))
     .first();
-  if (row === null) await ctx.db.insert("contents", { nodeId, markdown, updatedAt: now });
+  if (row === null) await ctx.db.insert("contents", { userId, nodeId, markdown, updatedAt: now });
   else if (row.markdown !== markdown) await ctx.db.patch(row._id, { markdown, updatedAt: now });
   await ctx.db.patch(nodeId, { updatedAt: now });
   return now;
@@ -237,7 +257,7 @@ export async function writePage(ctx: MutationCtx, nodeId: Id<"nodes">, markdown:
 export const save = mutation({
   args: { nodeId: v.id("nodes"), markdown: v.string() },
   handler: async (ctx, { nodeId, markdown }) => {
-    await requireEditor(ctx);
-    return writePage(ctx, nodeId, markdown);
+    const userId = await requireEditor(ctx);
+    return writePage(ctx, userId, nodeId, markdown);
   },
 });

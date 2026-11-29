@@ -1,9 +1,7 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { useQuery } from "convex/react";
 import { useAuthActions } from "@convex-dev/auth/react";
 import { Link } from "react-router";
-import { CircleHelp, LogIn, LogOut, Moon, Search, Sun } from "lucide-react";
-import { api } from "@convex/_generated/api";
+import { CircleHelp, LogOut, Moon, Search, Sun } from "lucide-react";
 import { Finder } from "@/components/Finder";
 import { ShortcutsHelp } from "@/components/ShortcutsHelp";
 import { Button } from "@/components/ui/button";
@@ -24,9 +22,8 @@ export function useShell() {
   return useContext(ShellContext);
 }
 
-/** App-wide pieces: who can edit, the Ctrl+K finder and the Ctrl+/ help. */
+/** App-wide pieces for a signed-in user: the Ctrl+K finder and the Ctrl+/ help. */
 export function Shell({ children }: { children: ReactNode }) {
-  const viewer = useQuery(api.nodes.viewer);
   const [finder, setFinder] = useState(false);
   const [help, setHelp] = useState(false);
 
@@ -47,7 +44,7 @@ export function Shell({ children }: { children: ReactNode }) {
 
   return (
     <ShellContext.Provider
-      value={{ canEdit: viewer?.canEdit ?? false, openFinder: () => setFinder(true), openHelp: () => setHelp(true) }}
+      value={{ canEdit: true, openFinder: () => setFinder(true), openHelp: () => setHelp(true) }}
     >
       {children}
       <Finder open={finder} onOpenChange={setFinder} />
@@ -81,7 +78,7 @@ export function SearchButton({ className }: { className?: string }) {
 
 /** Theme, help and sign-in/out: small icon buttons. */
 export function UtilityButtons() {
-  const { canEdit, openHelp } = useShell();
+  const { openHelp } = useShell();
   const { signOut } = useAuthActions();
   const [dark, setDark] = useState(isDark);
   return (
@@ -92,15 +89,9 @@ export function UtilityButtons() {
       <Button variant="ghost" size="icon-sm" title={`Shortcuts (${mod}/)`} onClick={openHelp}>
         <CircleHelp />
       </Button>
-      {canEdit ? (
-        <Button variant="ghost" size="icon-sm" title="Sign out" onClick={() => void signOut()}>
-          <LogOut />
-        </Button>
-      ) : (
-        <Button variant="ghost" size="icon-sm" title="Sign in to edit" render={<Link to="/signin" />}>
-          <LogIn />
-        </Button>
-      )}
+      <Button variant="ghost" size="icon-sm" title="Sign out" onClick={() => void signOut()}>
+        <LogOut />
+      </Button>
     </div>
   );
 }

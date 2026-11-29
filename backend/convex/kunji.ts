@@ -5,9 +5,9 @@ import { internalMutation, internalQuery, type QueryCtx } from "./_generated/ser
 import { findKunjiUser, type KunjiTool } from "./lib/kunji";
 import { insertNode, MAX_PAGE, writePage } from "./nodes";
 
-// Sangyan's tools for kunji (kunji SPEC.md → App contract). The notes are one
-// shared tree that anyone can read on the site, so the tools see every page;
-// kunji still only reaches them for a verified, allowlisted user. The writes
+// Sangyan's tools for kunji (kunji SPEC.md → App contract). Notes are per user:
+// every tool runs as the verified, allowlisted user kunji names and only sees
+// and changes that user's pages (a foreign or unknown id is "no note"). The writes
 // only add: add_note creates a page in an existing section, append_to_note adds
 // to the end of a page. Nothing renames, moves or deletes.
 
@@ -23,6 +23,16 @@ export const access = internalQuery({
 });
 
 /** Titles from the topic down to the page's parent, e.g. ["React", "Hooks"]. */
+/** A page the user owns, or null; sections, foreign pages and junk ids all count as "none". */
+async function ownedPage(ctx: QueryCtx, userId: Id<"users">, ref: string): Promise<Doc<"nodes">> {
+  const id = ctx.db.normalizeId("nodes", ref.trim());
+  const page = id === null ? null : await ctx.db.get(id);
+  if (page === null || page.userId !== userId || page.kind !== "page") {
+    throw new ConvexError(`No note with id "${ref.trim()}". Use search_notes to find one.`);
+  }
+  return page;
+}
+
 async function trailOf(ctx: QueryCtx, page: Doc<"nodes">): Promise<Doc<"nodes">[]> {
   const trail: Doc<"nodes">[] = [];
   for (let id = page.parentId; id; ) {
@@ -63,17 +73,17 @@ export function snippet(markdown: string, query: string): string {
 }
 
 export const searchNotes = internalQuery({
-  args: { query: v.string(), limit: v.number() },
-  handler: async (ctx, { query, limit }) => {
+  args: { userId: v.id("users"), query: v.string(), limit: v.number() },
+  handler: async (ctx, { userId, query, limit }) => {
     // Title matches first, then pages whose text matches. Convex search ORs the
     // words and ranks by relevance.
     const byTitle = await ctx.db
       .query("nodes")
-      .withSearchIndex("search_title", (q) => q.search("title", query).eq("kind", "page"))
+      .withSearchIndex("search_title", (q) => q.search("title", query).eq("kind", "page").eq("userId", userId))
       .take(limit);
     const byText = await ctx.db
       .query("contents")
-      .withSearchIndex("search_markdown", (q) => q.search("markdown", query))
+      .withSearchIndex("search_markdown", (q) => q.search("markdown", query).eq("userId", userId))
       .take(limit);
     const ids: Id<"nodes">[] = [];
     for (const id of [...byTitle.map((n) => n._id), ...byText.map((c) => c.nodeId)]) {
@@ -82,7 +92,7 @@ export const searchNotes = internalQuery({
     const results = [];
     for (const id of ids.slice(0, limit)) {
       const page = await ctx.db.get(id);
-      if (page === null || page.kind !== "page") continue;
+      if (page === null || page.userId !== userId || page.kind !== "page") continue;
       const trail = await trailOf(ctx, page);
       const markdown = (await markdownOf(ctx, id))?.markdown ?? "";
       results.push({
@@ -99,13 +109,9 @@ export const searchNotes = internalQuery({
 });
 
 export const getNote = internalQuery({
-  args: { id: v.string() },
-  handler: async (ctx, { id: ref }) => {
-    const id = ctx.db.normalizeId("nodes", ref.trim());
-    const page = id === null ? null : await ctx.db.get(id);
-    if (page === null || page.kind !== "page") {
-      throw new ConvexError(`No note with id "${ref.trim()}". Use search_notes to find one.`);
-    }
+  args: { userId: v.id("users"), id: v.string() },
+  handler: async (ctx, { userId, id: ref }) => {
+    const page = await ownedPage(ctx, userId, ref);
     const trail = await trailOf(ctx, page);
     const markdown = (await markdownOf(ctx, page._id))?.markdown ?? "";
     return {
@@ -123,12 +129,12 @@ export const getNote = internalQuery({
 const key = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
 
 /** A topic or section named by its path, e.g. "React / Hooks" (titles, ignoring case). */
-async function findSection(ctx: QueryCtx, path: string): Promise<Doc<"nodes">> {
+async function findSection(ctx: QueryCtx, userId: Id<"users">, path: string): Promise<Doc<"nodes">> {
   const parts = path.split("/").map((p) => p.trim()).filter(Boolean);
   if (parts.length === 0) throw new ConvexError('"section" cannot be empty.');
   let options = await ctx.db
     .query("nodes")
-    .withIndex("by_parent", (q) => q.eq("parentId", undefined))
+    .withIndex("by_user_parent", (q) => q.eq("userId", userId).eq("parentId", undefined))
     .collect();
   let node: Doc<"nodes"> | undefined;
   const walked: string[] = [];
@@ -165,27 +171,23 @@ async function pageView(ctx: QueryCtx, pageId: Id<"nodes">) {
 }
 
 export const addNote = internalMutation({
-  args: { section: v.string(), title: v.string(), markdown: v.string() },
-  handler: async (ctx, { section, title, markdown }) => {
-    const parent = await findSection(ctx, section);
-    const id = await insertNode(ctx, parent, "page", title);
-    if (markdown) await writePage(ctx, id, markdown);
+  args: { userId: v.id("users"), section: v.string(), title: v.string(), markdown: v.string() },
+  handler: async (ctx, { userId, section, title, markdown }) => {
+    const parent = await findSection(ctx, userId, section);
+    const id = await insertNode(ctx, userId, parent, "page", title);
+    if (markdown) await writePage(ctx, userId, id, markdown);
     return await pageView(ctx, id);
   },
 });
 
 export const appendToNote = internalMutation({
-  args: { id: v.string(), markdown: v.string() },
-  handler: async (ctx, { id: ref, markdown }) => {
-    const id = ctx.db.normalizeId("nodes", ref.trim());
-    const page = id === null ? null : await ctx.db.get(id);
-    if (page === null || page.kind !== "page") {
-      throw new ConvexError(`No note with id "${ref.trim()}". Use search_notes to find one.`);
-    }
+  args: { userId: v.id("users"), id: v.string(), markdown: v.string() },
+  handler: async (ctx, { userId, id: ref, markdown }) => {
+    const page = await ownedPage(ctx, userId, ref);
     const current = (await markdownOf(ctx, page._id))?.markdown ?? "";
     const next = current.trim() ? `${current.replace(/\s+$/, "")}\n\n${markdown}` : markdown;
     if (next.length > MAX_PAGE) throw new ConvexError(`The page would be over ${MAX_PAGE.toLocaleString("en")} characters.`);
-    await writePage(ctx, page._id, next);
+    await writePage(ctx, userId, page._id, next);
     return await pageView(ctx, page._id);
   },
 });
@@ -213,12 +215,12 @@ export const tools: KunjiTool[] = [
       required: ["query"],
       additionalProperties: false,
     },
-    handler: async (ctx, _userId, input) => {
+    handler: async (ctx, userId, input) => {
       const query = (input.query as string).trim();
       if (!query) throw new ConvexError('"query" cannot be empty.');
       const limit = (input.limit as number | undefined) ?? SEARCH_LIMIT;
       if (limit < 1 || limit > SEARCH_MAX) throw new ConvexError(`"limit" must be from 1 to ${SEARCH_MAX}.`);
-      return await ctx.runQuery(internal.kunji.searchNotes, { query, limit });
+      return await ctx.runQuery(internal.kunji.searchNotes, { userId, query, limit });
     },
   },
   {
@@ -232,7 +234,7 @@ export const tools: KunjiTool[] = [
       required: ["id"],
       additionalProperties: false,
     },
-    handler: async (ctx, _userId, input) => await ctx.runQuery(internal.kunji.getNote, { id: input.id as string }),
+    handler: async (ctx, userId, input) => await ctx.runQuery(internal.kunji.getNote, { userId, id: input.id as string }),
   },
   {
     name: "add_note",
@@ -251,8 +253,9 @@ export const tools: KunjiTool[] = [
       required: ["section", "title"],
       additionalProperties: false,
     },
-    handler: async (ctx, _userId, input) =>
+    handler: async (ctx, userId, input) =>
       await ctx.runMutation(internal.kunji.addNote, {
+        userId,
         section: input.section as string,
         title: input.title as string,
         markdown: (input.markdown as string | undefined) ?? "",
@@ -273,8 +276,9 @@ export const tools: KunjiTool[] = [
       required: ["id", "markdown"],
       additionalProperties: false,
     },
-    handler: async (ctx, _userId, input) =>
+    handler: async (ctx, userId, input) =>
       await ctx.runMutation(internal.kunji.appendToNote, {
+        userId,
         id: input.id as string,
         markdown: requireText(input.markdown, "markdown"),
       }),

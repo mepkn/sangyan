@@ -7,6 +7,7 @@ import { checkInput, secretMatches } from "./lib/kunji";
 const modules = import.meta.glob("./**/*.ts");
 const SECRET = "kjs_test-secret";
 const ME = "me@example.com";
+const OTHER = "stranger@example.com";
 
 beforeEach(() => {
   vi.stubEnv("KUNJI_SECRET", SECRET);
@@ -17,23 +18,28 @@ afterEach(() => vi.unstubAllEnvs());
 async function setup() {
   const t = convexTest(schema, modules);
   const ids = await t.run(async (ctx) => {
-    await ctx.db.insert("users", { email: ME, emailVerificationTime: 1 });
+    const me = await ctx.db.insert("users", { email: ME, emailVerificationTime: 1 });
     // An unverified sign-up with someone else's email must never count.
     await ctx.db.insert("users", { email: "other@example.com" });
-    await ctx.db.insert("users", { email: "stranger@example.com", emailVerificationTime: 1 });
+    const other = await ctx.db.insert("users", { email: OTHER, emailVerificationTime: 1 });
     const now = 1_700_000_000_000;
-    const react = await ctx.db.insert("nodes", { kind: "section", title: "React", slug: "react", order: 0, updatedAt: now });
-    const hooks = await ctx.db.insert("nodes", { kind: "section", title: "Hooks", parentId: react, topicId: react, order: 0, updatedAt: now });
+    const react = await ctx.db.insert("nodes", { userId: me, kind: "section", title: "React", slug: "react", order: 0, updatedAt: now });
+    const hooks = await ctx.db.insert("nodes", { userId: me, kind: "section", title: "Hooks", parentId: react, topicId: react, order: 0, updatedAt: now });
     const page = async (parentId: typeof react, title: string, markdown: string) => {
-      const id = await ctx.db.insert("nodes", { kind: "page", title, parentId, topicId: react, order: 0, updatedAt: now });
-      if (markdown) await ctx.db.insert("contents", { nodeId: id, markdown, updatedAt: now });
+      const id = await ctx.db.insert("nodes", { userId: me, kind: "page", title, parentId, topicId: react, order: 0, updatedAt: now });
+      if (markdown) await ctx.db.insert("contents", { userId: me, nodeId: id, markdown, updatedAt: now });
       return id;
     };
+    // The other user's notes: same topic name, plus words only they use.
+    const theirReact = await ctx.db.insert("nodes", { userId: other, kind: "section", title: "React", slug: "react", order: 0, updatedAt: now });
+    const theirs = await ctx.db.insert("nodes", { userId: other, kind: "page", title: "useEffect secrets", parentId: theirReact, topicId: theirReact, order: 0, updatedAt: now });
+    await ctx.db.insert("contents", { userId: other, nodeId: theirs, markdown: "Their private cleanup notes about zebrafish.", updatedAt: now });
+    await ctx.db.insert("nodes", { userId: other, kind: "section", title: "Vue", slug: "vue", order: 1, updatedAt: now });
     const effect = await page(hooks, "useEffect", "# useEffect\n\nReturn a cleanup function to unsubscribe.");
     const state = await page(hooks, "useState", "Holds local state between renders.");
     const intro = await page(react, "Introduction", "React renders components. " + "x".repeat(300) + " portals live here.");
     const empty = await page(react, "Empty page", "");
-    return { react, hooks, effect, state, intro, empty };
+    return { react, hooks, effect, state, intro, empty, theirReact, theirs };
   });
   return { t, ...ids };
 }
@@ -234,5 +240,61 @@ describe("POST /kunji/call", () => {
       ok: false,
       error: { message: expect.stringContaining("would be over") },
     });
+  });
+});
+
+describe("notes are per user", () => {
+  it("search_notes returns only the caller's pages, whichever way they match", async () => {
+    const { t, effect, theirs } = await setup();
+    // "useEffect" is a title of both users' pages; "cleanup" is in both bodies.
+    const mine = await call(t, "search_notes", { query: "useEffect cleanup" });
+    expect(mine.result.results.map((r: { id: string }) => r.id)).toEqual([effect]);
+    expect(JSON.stringify(mine)).not.toContain("zebrafish");
+    // Words only the other user wrote find nothing for me, and find their page for them.
+    expect((await call(t, "search_notes", { query: "zebrafish" })).result.results).toEqual([]);
+    const theirsFound = await call(t, "search_notes", { query: "zebrafish" }, OTHER);
+    expect(theirsFound.result.results.map((r: { id: string }) => r.id)).toEqual([theirs]);
+    expect(theirsFound.result.results[0].path).toEqual(["React"]);
+  });
+
+  it("the limit is applied after scoping, so the other user's pages cannot crowd mine out", async () => {
+    const { t, effect } = await setup();
+    const { result } = await call(t, "search_notes", { query: "cleanup useEffect", limit: 1 });
+    expect(result.results.map((r: { id: string }) => r.id)).toEqual([effect]);
+  });
+
+  it("get_note and append_to_note treat another user's page as not found", async () => {
+    const { t, theirs, theirReact } = await setup();
+    const miss = { ok: false, error: { code: "tool_error", message: expect.stringContaining("No note with id") } };
+    expect(await call(t, "get_note", { id: theirs })).toMatchObject(miss);
+    expect(await call(t, "append_to_note", { id: theirs, markdown: "hacked" })).toMatchObject(miss);
+    expect(await call(t, "get_note", { id: theirReact })).toMatchObject(miss);
+    // The owner reads it, unchanged.
+    expect((await call(t, "get_note", { id: theirs }, OTHER)).result.markdown).toBe("Their private cleanup notes about zebrafish.");
+  });
+
+  it("add_note only sees the caller's sections and stores the caller as owner of page and body", async () => {
+    const { t } = await setup();
+    // "Vue" exists, but only for the other user.
+    expect(await call(t, "add_note", { section: "Vue", title: "x" })).toMatchObject({
+      ok: false,
+      error: { code: "tool_error", message: expect.stringContaining("Sections there: React.") },
+    });
+    const { result } = await call(t, "add_note", { section: "React", title: "Owned", markdown: "body text" });
+    const { me, node, body, copies } = await t.run(async (ctx) => {
+      const id = ctx.db.normalizeId("nodes", result.id)!;
+      return {
+        me: (await ctx.db.query("users").withIndex("email", (q) => q.eq("email", ME)).first())!._id,
+        node: (await ctx.db.get(id))!,
+        body: await ctx.db.query("contents").withIndex("by_node", (q) => q.eq("nodeId", id)).first(),
+        copies: (await ctx.db.query("nodes").collect()).filter((n) => n.title === "Owned").length,
+      };
+    });
+    expect(node.userId).toBe(me);
+    expect(body!.userId).toBe(me);
+    expect(copies).toBe(1);
+    // The other user can create under their own Vue, and I can't find it.
+    expect((await call(t, "add_note", { section: "vue", title: "Composition" }, OTHER)).ok).toBe(true);
+    expect((await call(t, "search_notes", { query: "Composition" })).result.results).toEqual([]);
   });
 });

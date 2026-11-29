@@ -1,7 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { useAuthActions } from "@convex-dev/auth/react";
-import { Navigate } from "react-router";
-import { Logo, useShell } from "@/components/Shell";
+import { Logo } from "@/components/Shell";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
@@ -11,7 +10,7 @@ import { Spinner } from "@/components/ui/spinner";
 type Step = "signIn" | "signUp" | "verify" | "forgot" | "reset";
 
 const copy: Record<Step, { title: string; description: string; submit: string }> = {
-  signIn: { title: "Sign in to edit", description: "Reading needs no account.", submit: "Sign in" },
+  signIn: { title: "Sign in", description: "Your notes are private to your account.", submit: "Sign in" },
   signUp: { title: "Create account", description: "Only emails on the allowlist can sign up.", submit: "Create account" },
   verify: { title: "Check your email", description: "Enter the 6-digit code we sent you.", submit: "Verify" },
   forgot: { title: "Reset password", description: "We'll email you a 6-digit code.", submit: "Send code" },
@@ -41,19 +40,16 @@ function friendly(err: unknown, step: Step): string {
 }
 
 /**
- * Email + password, for editing, with a code by email to verify the address at
+ * Email + password, with a code by email to verify the address at
  * sign-up (and on sign-in if it never was) and to reset a forgotten password.
  * Sign-up only works for allowlisted emails.
  */
 export function SignInPage() {
   const { signIn } = useAuthActions();
-  const { canEdit } = useShell();
   const [step, setStep] = useState<Step>("signIn");
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
-  if (canEdit) return <Navigate to="/" replace />;
 
   function go(next: Step) {
     setStep(next);
