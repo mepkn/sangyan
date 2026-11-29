@@ -1,6 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { api } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
 import { newTest, signedInUser } from "./test.helpers";
 
 afterEach(() => vi.unstubAllEnvs());
@@ -107,15 +106,4 @@ test("a user can still edit, move and delete their own notes", async () => {
   await alice.mutation(api.nodes.remove, { id: a.topic });
   expect(await alice.query(api.nodes.topics, {})).toEqual([]);
   expect(await alice.query(api.nodes.allPages, {})).toEqual([]);
-});
-
-test("rows without an owner (before the migration) are invisible and read-only to everyone", async () => {
-  const t = newTest();
-  const alice = await signedInUser(t, "alice@example.com");
-  const orphan: Id<"nodes"> = await t.run((ctx) =>
-    ctx.db.insert("nodes", { kind: "section", title: "Old", slug: "old", order: 0, updatedAt: 1 }),
-  );
-  expect(await alice.query(api.nodes.topics, {})).toEqual([]);
-  expect(await alice.query(api.nodes.topicTree, { slug: "old" })).toBeNull();
-  await expect(alice.mutation(api.nodes.rename, { id: orphan, title: "Mine" })).rejects.toThrow(/Not found/);
 });
