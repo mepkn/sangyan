@@ -4,7 +4,7 @@ Notes I write while learning React, Svelte, Express and more, created and edited
 
 ## Features
 
-- Topics on the home page; inside each, a sidebar tree of sections, subsections and pages
+- Topics on the home page, drag to rearrange (press and hold on a phone); inside each, a sidebar tree of sections, subsections and pages
 - Add, rename, delete and drag to reorder or nest, right in the sidebar (+, ⋯ or right-click)
 - Distraction-free editor with no toolbar: markdown turns into formatting as you type
   (`#`, `-`, `1.`, `[ ]`, `>`, ```` ``` ````, `**bold**`...), right-click for more, `Ctrl+/` for shortcuts

@@ -1,6 +1,24 @@
-import { useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { Link, useNavigate } from "react-router";
+import {
+  DndContext,
+  KeyboardSensor,
+  MouseSensor,
+  TouchSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  arrayMove,
+  rectSortingStrategy,
+  sortableKeyboardCoordinates,
+  useSortable,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { MoreHorizontal, Pencil, Plus, Trash2 } from "lucide-react";
 import { api } from "@convex/_generated/api";
 import type { Doc } from "@convex/_generated/dataModel";
@@ -10,6 +28,11 @@ import { Logo, SearchButton, UtilityButtons, useShell } from "@/components/Shell
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
+
+type Topic = Doc<"nodes"> & { pageCount: number };
+
+const byOrder = (a: Topic, b: Topic) => a.order - b.order;
 
 /** The topics: React, Svelte, Express... */
 export function HomePage() {
@@ -19,6 +42,14 @@ export function HomePage() {
   const createTopic = useMutation(api.nodes.createTopic);
   const rename = useMutation(api.nodes.rename);
   const remove = useMutation(api.nodes.remove);
+  const moveTopic = useMutation(api.nodes.moveTopic).withOptimisticUpdate((store, { id, index }) => {
+    const topics = store.getQuery(api.nodes.topics, {});
+    if (!topics) return;
+    const list = [...topics].sort(byOrder);
+    const from = list.findIndex((t) => t._id === id);
+    if (from < 0) return;
+    store.setQuery(api.nodes.topics, {}, arrayMove(list, from, index).map((t, order) => ({ ...t, order })));
+  });
   const [adding, setAdding] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
@@ -47,7 +78,25 @@ export function HomePage() {
     });
   }
 
-  const sorted = topics ? [...topics].sort((a, b) => a.order - b.order) : undefined;
+  const sorted = topics ? [...topics].sort(byOrder) : undefined;
+
+  const sensors = useSensors(
+    useSensor(MouseSensor, { activationConstraint: { distance: 6 } }),
+    // Press and hold, so a swipe still scrolls the page.
+    useSensor(TouchSensor, { activationConstraint: { delay: 200, tolerance: 8 } }),
+    // Space picks a card up; Enter still opens it.
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+      keyboardCodes: { start: ["Space"], cancel: ["Escape"], end: ["Space", "Enter", "Tab"] },
+    }),
+  );
+
+  function onDragEnd({ active, over }: DragEndEvent) {
+    if (!sorted || !over || active.id === over.id) return;
+    const topic = sorted.find((t) => t._id === active.id);
+    const index = sorted.findIndex((t) => t._id === over.id);
+    if (topic && index >= 0) void moveTopic({ id: topic._id, index });
+  }
 
   return (
     <div className="min-h-full">
@@ -66,39 +115,24 @@ export function HomePage() {
           <Spinner className="mt-12 size-5 text-muted-foreground" />
         ) : (
           <div className="mt-10 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {sorted.map((t) =>
-              renaming === t._id ? (
-                <TopicForm
-                  key={t._id}
-                  initial={t.title}
-                  onSubmit={(title) => {
-                    setRenaming(null);
-                    if (title && title !== t.title) void rename({ id: t._id, title });
-                  }}
-                />
-              ) : (
-                <Link
-                  key={t._id}
-                  to={`/${t.slug}`}
-                  onContextMenu={(e) => openMenu(e, t)}
-                  className="group relative rounded-xl border bg-card p-5 transition-colors hover:border-ring/60"
-                >
-                  <h2 className="text-lg font-semibold">{t.title}</h2>
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    {t.pageCount} {t.pageCount === 1 ? "page" : "pages"}
-                  </p>
-                  {canEdit && (
-                    <button
-                      aria-label="More"
-                      className="absolute right-3 top-3 grid size-7 place-items-center rounded-md text-muted-foreground opacity-0 hover:bg-accent group-hover:opacity-100"
-                      onClick={(e) => openMenu(e, t)}
-                    >
-                      <MoreHorizontal className="size-4" />
-                    </button>
-                  )}
-                </Link>
-              ),
-            )}
+            <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
+              <SortableContext items={sorted.map((t) => t._id)} strategy={rectSortingStrategy}>
+                {sorted.map((t) =>
+                  renaming === t._id ? (
+                    <TopicForm
+                      key={t._id}
+                      initial={t.title}
+                      onSubmit={(title) => {
+                        setRenaming(null);
+                        if (title && title !== t.title) void rename({ id: t._id, title });
+                      }}
+                    />
+                  ) : (
+                    <TopicCard key={t._id} topic={t} canEdit={canEdit} onMenu={(e) => openMenu(e, t)} />
+                  ),
+                )}
+              </SortableContext>
+            </DndContext>
             {canEdit &&
               (adding ? (
                 <form onSubmit={add} className="rounded-xl border border-dashed p-4">
@@ -136,6 +170,59 @@ export function HomePage() {
         }}
       />
     </div>
+  );
+}
+
+function TopicCard({ topic, canEdit, onMenu }: { topic: Topic; canEdit: boolean; onMenu: (e: ReactMouseEvent) => void }) {
+  const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({
+    id: topic._id,
+    disabled: !canEdit,
+    attributes: { role: "link", roleDescription: "sortable link" },
+  });
+
+  // Dropping a card also clicks its link; dnd-kit hides that click from React
+  // Router but not from the browser, which would load the topic.
+  useEffect(() => {
+    if (!isDragging) return;
+    const block = (e: MouseEvent) => e.preventDefault();
+    window.addEventListener("click", block, true);
+    return () => void setTimeout(() => window.removeEventListener("click", block, true), 100);
+  }, [isDragging]);
+
+  return (
+    <Link
+      ref={(el) => {
+        setNodeRef(el);
+        setActivatorNodeRef(el); // so Space on the ⋯ button doesn't pick the card up
+      }}
+      to={`/${topic.slug}`}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      {...(canEdit && attributes)}
+      {...listeners}
+      draggable={false} // the browser's own link dragging would cancel ours
+      onContextMenu={(e) => (isDragging ? e.preventDefault() : onMenu(e))}
+      className={cn(
+        "group relative rounded-xl border bg-card p-5 transition-colors hover:border-ring/60",
+        canEdit && "select-none [-webkit-touch-callout:none]",
+        isDragging && "z-10 border-ring/60 shadow-lg",
+      )}
+    >
+      <h2 className="text-lg font-semibold">{topic.title}</h2>
+      <p className="mt-1 text-sm text-muted-foreground">
+        {topic.pageCount} {topic.pageCount === 1 ? "page" : "pages"}
+      </p>
+      {canEdit && (
+        <button
+          aria-label="More"
+          className="absolute right-3 top-3 grid size-7 place-items-center rounded-md text-muted-foreground opacity-0 hover:bg-accent focus-visible:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100"
+          onMouseDown={(e) => e.stopPropagation()} // don't start a drag
+          onTouchStart={(e) => e.stopPropagation()}
+          onClick={onMenu}
+        >
+          <MoreHorizontal className="size-4" />
+        </button>
+      )}
+    </Link>
   );
 }
 

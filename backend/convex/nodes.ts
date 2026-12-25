@@ -236,6 +236,21 @@ export const move = mutation({
   },
 });
 
+/** Moves a topic to `index` among the user's topics on the home page. */
+export const moveTopic = mutation({
+  args: { id: v.id("nodes"), index: v.number() },
+  handler: async (ctx, { id, index }) => {
+    const userId = await requireEditor(ctx);
+    const topic = await getOwnedNode(ctx, userId, id);
+    if (topic.parentId !== undefined) throw new ConvexError("Only topics can be moved here.");
+    const topics = (await topicsOf(ctx, userId)).filter((t) => t._id !== id);
+    topics.splice(Math.max(0, Math.min(index, topics.length)), 0, topic);
+    for (const [i, t] of topics.entries()) {
+      if (t.order !== i) await ctx.db.patch(t._id, { order: i });
+    }
+  },
+});
+
 export const MAX_PAGE = 500_000;
 
 /** Replaces the markdown of a page `userId` owns; shared with kunji's add_note and append_to_note. */

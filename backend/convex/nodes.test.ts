@@ -107,3 +107,23 @@ test("a user can still edit, move and delete their own notes", async () => {
   expect(await alice.query(api.nodes.topics, {})).toEqual([]);
   expect(await alice.query(api.nodes.allPages, {})).toEqual([]);
 });
+
+test("topics can be rearranged, by their owner only", async () => {
+  const { t, alice, bob, a, b } = await setup();
+  await alice.mutation(api.nodes.createTopic, { title: "Svelte" });
+  await alice.mutation(api.nodes.createTopic, { title: "Express" });
+  await bob.mutation(api.nodes.createTopic, { title: "Go" });
+  const titles = async (who: typeof alice) => (await who.query(api.nodes.topics, {})).map((x) => x.title);
+
+  await alice.mutation(api.nodes.moveTopic, { id: a.topic, index: 1 });
+  expect(await titles(alice)).toEqual(["Svelte", "React", "Express"]);
+  await alice.mutation(api.nodes.moveTopic, { id: a.topic, index: 99 });
+  expect(await titles(alice)).toEqual(["Svelte", "Express", "React"]);
+  await alice.mutation(api.nodes.moveTopic, { id: a.topic, index: -1 });
+  expect(await titles(alice)).toEqual(["React", "Svelte", "Express"]);
+
+  await expect(alice.mutation(api.nodes.moveTopic, { id: a.page, index: 0 })).rejects.toThrow(/Only topics/);
+  await expect(alice.mutation(api.nodes.moveTopic, { id: b.topic, index: 1 })).rejects.toThrow(/Not found/);
+  await expect(t.mutation(api.nodes.moveTopic, { id: a.topic, index: 1 })).rejects.toThrow(/Not signed in/);
+  expect(await titles(bob)).toEqual(["React", "Go"]);
+});
