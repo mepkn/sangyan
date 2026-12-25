@@ -9,7 +9,7 @@ let salt = 0;
 // D2's worker hangs when given two jobs at once, so every diagram waits its turn.
 let queue: Promise<unknown> = Promise.resolve();
 
-/** Light and dark SVGs; CSS shows the one matching the app's theme toggle. */
+/** Always D2's light theme on its own white background, so colors are the same in dark mode. */
 export function renderD2(source: string): Promise<string> {
   const job = queue.then(() => render(source));
   queue = job.catch(() => {});
@@ -24,18 +24,20 @@ async function render(source: string) {
     const messages = [...String(err).matchAll(/"errmsg":"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replace(/^index:/, "line "));
     throw new Error(messages.length ? messages.join("\n") : String(err));
   });
-  const id = ++salt;
-  const svgs: string[] = [];
-  for (const [themeID, cls] of [[0, "d2-light"], [200, "d2-dark"]] as const) {
-    const svg = await client.render(diagram, { ...renderOptions, themeID, pad: 16, noXMLTag: true, salt: `${cls}${id}` });
-    svgs.push(naturalSize(svg, cls));
-  }
-  return svgs.join("");
+  const svg = await client.render(diagram, {
+    ...renderOptions,
+    themeID: 0,
+    darkThemeID: undefined, // would recolor with the system's dark mode
+    pad: 16,
+    noXMLTag: true,
+    salt: `d2-${++salt}`,
+  });
+  return naturalSize(svg);
 }
 
 // D2's SVG has only a viewBox, so it would stretch to the column; give it its own size.
-function naturalSize(svg: string, cls: string) {
+function naturalSize(svg: string) {
   const box = svg.match(/viewBox="[-\d.]+ [-\d.]+ ([\d.]+) ([\d.]+)"/);
   const size = box ? ` width="${box[1]}" height="${box[2]}"` : "";
-  return svg.replace("<svg", `<svg class="${cls}"${size}`);
+  return svg.replace("<svg", `<svg${size}`);
 }
