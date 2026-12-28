@@ -1,4 +1,4 @@
-import type { D2 } from "@terrastruct/d2";
+import type { D2 } from "@d2lang/d2";
 
 /**
  * Renders D2 diagrams. The D2 compiler is ~8 MB (WebAssembly), so it loads
@@ -17,7 +17,7 @@ export function renderD2(source: string): Promise<string> {
 }
 
 async function render(source: string) {
-  d2 ??= import("@terrastruct/d2").then((m) => new m.D2());
+  d2 ??= import("@d2lang/d2").then((m) => new m.D2());
   const client = await d2;
   const { diagram, renderOptions } = await client.compile(source).catch((err: unknown) => {
     // Errors arrive as JSON, e.g. [{"errmsg":"index:1:1: connection missing destination"}].
